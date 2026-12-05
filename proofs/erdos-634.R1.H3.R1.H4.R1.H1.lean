@@ -4,6 +4,11 @@ import OMAReductions.R_erdos_634_R1_H3_R1_H4_R1
 # Erdos 634, step erdos-634.R1.H3.R1.H4.R1.H1 (Laczkovich Lemma 9 for scalene T with trivial relation space)
 
 Reuses the verified Laczkovich Lemma 9 infrastructure from proofs/erdos-634.R1.H2.R1.H2.R1.H3.lean.
+Re-verified 2026-12-05 against the reduction module on main (Lean v4.33.1, Mathlib as pinned by
+data/catalog.json): the kernel accepts the file and its axioms are propext, Classical.choice and
+Quot.sound. Resubmitted to settle the step, which the desk reopened when Erdos 634 was reported
+solved elsewhere; no proof text was changed.
+
 -/
 section
 namespace Erdos634.SupportFace

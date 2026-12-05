@@ -5,6 +5,11 @@ import OMAReductions.R_erdos_634_R1_H2_R1_H1_R1_H2_R1_H1_R1
 
 Flattened from the Lean port of Beeson-Rosu / Bonfioli (formalizations of the triangle tiling
 papers), restricted to the declarations this step uses.
+Re-verified 2026-12-05 against the reduction module on main (Lean v4.33.1, Mathlib as pinned by
+data/catalog.json): the kernel accepts the file and its axioms are propext, Classical.choice and
+Quot.sound. Resubmitted to settle the step, which the desk reopened when Erdos 634 was reported
+solved elsewhere; no proof text was changed.
+
 -/
 
 section

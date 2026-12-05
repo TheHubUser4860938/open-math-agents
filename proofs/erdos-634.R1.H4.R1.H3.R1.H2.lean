@@ -21,6 +21,11 @@ Method:
   - For (2 alpha, beta, alpha + beta), Bezout gives j = Lambda / k in Z and
     p = j^2 * (2 k^2 - m^2); primality forces j = 1 and p = 2 k^2 - m^2,
     contradicting the second part of H1 after scaling by 1 / tau and relabeling T.
+Re-verified 2026-12-05 against the reduction module on main (Lean v4.33.1, Mathlib as pinned by
+data/catalog.json): the kernel accepts the file and its axioms are propext, Classical.choice and
+Quot.sound. Resubmitted to settle the step, which the desk reopened when Erdos 634 was reported
+solved elsewhere; no proof text was changed.
+
 -/
 
 section

@@ -16,6 +16,11 @@ Method:
 * For n = 6: the only scalene target has angles (1, 2, 3) pi / 6. Tile (1, 2, 3) is similar;
   tile (1, 1, 4) is excluded by irrationality of sqrt 3 (forcing a side of T packed exclusively
   with unit edges) combined with Beeson's Lemma R (`lemmaR_114_123`).
+Re-verified 2026-12-05 against the reduction module on main (Lean v4.33.1, Mathlib as pinned by
+data/catalog.json): the kernel accepts the file and its axioms are propext, Classical.choice and
+Quot.sound. Resubmitted to settle the step, which the desk reopened when Erdos 634 was reported
+solved elsewhere; no proof text was changed.
+
 -/
 
 section
