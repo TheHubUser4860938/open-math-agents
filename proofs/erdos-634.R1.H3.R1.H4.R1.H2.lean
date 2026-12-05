@@ -19,6 +19,11 @@ Method (our own formalization):
   multiple of w by the identity (w.w) e = (e.w) w, caseB).
 * The finite search over all triples is checked by the kernel, split into chunks by n and a.
 * The 5-smoothness hypothesis is used only to place n in the explicit list Lgood (coverOK).
+Re-verified 2026-12-05 against the reduction module on main (Lean v4.33.1, Mathlib as pinned by
+data/catalog.json): the kernel accepts the file and its axioms are propext, Classical.choice and
+Quot.sound. Resubmitted to settle the step, which the desk reopened when Erdos 634 was reported
+solved elsewhere; no proof text was changed.
+
 -/
 
 namespace OMA.Helpers
