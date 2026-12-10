@@ -453,6 +453,1402 @@ theorem count_lt (m : ℕ) (hm : 16 ≤ m) :
     _ < 2 ^ P := Nat.pow_lt_pow_right (by omega) hex
     _ = 2 ^ 2 ^ m := by rw [hP]
 
+namespace OMA.NP
+open ComplexityTheory Turing
+open Function (update)
+open BitstringEncoding (delimit bitEncode)
+
+def addrBits : List Bool → ℕ
+  | [] => 0
+  | b :: r => b.toNat + 2 * addrBits r
+
+/-- `readW2 w i`: cell 0 is `false`, cell 1 is `true`, cell `k+2` is `w.getD k false`. -/
+def readW2 (w : List Bool) (i : ℕ) : Bool :=
+  if i = 0 then false else if i = 1 then true else w.getD (i - 2) false
+
+def Lane2 (w : List Bool) : Bool :=
+  readW2 w (2 + addrBits (List.drop (w.length - Nat.log 2 w.length) w))
+
+/-- The NP verifier: it ignores the witness. -/
+def LaneR2 : (List Bool × List Bool) → Bool := fun p => Lane2 p.1
+
+lemma readW2_two (w : List Bool) (a : ℕ) : readW2 w (2 + a) = w.getD a false := by
+  rw [readW2, if_neg (by omega : ¬(2 + a = 0)), if_neg (by omega : ¬(2 + a = 1)),
+    Nat.add_sub_cancel_left]
+
+/-- The number of floor-halvings that take `n` to `0`: `Nat.log 2 n + 1` for `n ≥ 1`, `0` for
+`n = 0`.  This is `m + 1` for `m = Nat.log 2 n`, the number of rounds the `ha` loop counts. -/
+def h (n : ℕ) : ℕ := (Nat.bits n).length
+
+section Bits
+
+/-- The canonical encoding of a `List Bool`: each bit `b` becomes `[true, b, false]`. -/
+def encB : List Bool → List Bool := bitEncode
+
+lemma encB_cons (b : Bool) (l : List Bool) : encB (b :: l) = [true, b, false] ++ encB l := by
+  show (List.map delimit (List.map bitEncode (b :: l))).flatten = _
+  rw [List.map_cons, List.map_cons, List.flatten_cons,
+    show delimit (bitEncode b) = ([true, b, false] : List Bool) from rfl,
+    show (List.map delimit (List.map bitEncode l)).flatten = encB l from rfl]
+
+@[simp]
+lemma length_encB (l : List Bool) : (encB l).length = 3 * l.length := by
+  induction l with
+  | nil => rfl
+  | cons b l ih => rw [encB_cons, List.length_append]; simp [ih]; omega
+
+/-- The stack order of `encB l`: the last bit of `l` is on top. -/
+def rev3 : List Bool → List Bool
+  | [] => []
+  | b :: r => rev3 r ++ [false, b, true]
+
+@[simp] lemma rev3_nil : rev3 [] = [] := rfl
+@[simp] lemma rev3_cons (b : Bool) (r : List Bool) : rev3 (b :: r) = rev3 r ++ [false, b, true] := rfl
+
+@[simp]
+lemma length_rev3 (l : List Bool) : (rev3 l).length = 3 * l.length := by
+  induction l with
+  | nil => rfl
+  | cons b r ih => simp [ih]; omega
+
+lemma rev3_reverse (l : List Bool) : rev3 l = (encB l).reverse := by
+  induction l with
+  | nil => rfl
+  | cons b r ih =>
+    show rev3 r ++ [false, b, true] = (encB (b :: r)).reverse
+    rw [show encB (b :: r) = [true, b, false] ++ encB r from encB_cons b r, List.reverse_append,
+      ih]
+    simp
+
+/-- The accumulator transform of phase `p2`: pop triples off the front of the stack, pushing the
+middle bit of each onto the accumulator. -/
+def p2Acc : List Bool → List Bool → List Bool
+  | [], acc => acc
+  | [_], acc => false :: acc
+  | [_, b], acc => b :: acc
+  | _ :: b :: _ :: s, acc => p2Acc s (b :: acc)
+
+@[simp] lemma p2Acc_nil (acc : List Bool) : p2Acc [] acc = acc := rfl
+@[simp] lemma p2Acc_singleton (x : Bool) (acc : List Bool) : p2Acc [x] acc = false :: acc := rfl
+@[simp] lemma p2Acc_pair (a b : Bool) (acc : List Bool) : p2Acc [a, b] acc = b :: acc := rfl
+@[simp]
+lemma p2Acc_cons (a b c : Bool) (s acc : List Bool) :
+    p2Acc (a :: b :: c :: s) acc = p2Acc s (b :: acc) := rfl
+
+lemma p2Acc_append3 : ∀ (n : ℕ) (s u acc : List Bool), s.length = 3 * n →
+    p2Acc (s ++ u) acc = p2Acc u (p2Acc s acc)
+  | 0, [], u, acc, _ => rfl
+  | n + 1, [a], u, acc, h => by
+    simp only [List.length_cons, List.length_nil] at h
+    omega
+  | n + 1, [a, b], u, acc, h => by
+    simp only [List.length_cons, List.length_nil] at h
+    omega
+  | n + 1, a :: b :: c :: s, u, acc, h => by
+    simp only [p2Acc_cons, List.cons_append]
+    have h2 : s.length = 3 * n := by
+      simp only [List.length_cons, List.length_nil] at h
+      omega
+    exact p2Acc_append3 n s u (b :: acc) h2
+
+lemma p2Acc_rev3 (l : List Bool) : p2Acc (rev3 l) [] = l := by
+  induction l with
+  | nil => rfl
+  | cons b r ih =>
+    show p2Acc (rev3 r ++ [false, b, true]) [] = b :: r
+    rw [p2Acc_append3 _ _ _ _ (by rw [length_rev3]), ih]
+    simp
+
+/-- Binary decrement of a little-endian bitstring (least significant bit on top). -/
+def decB : List Bool → List Bool
+  | [] => []
+  | true :: r => false :: r
+  | false :: r => true :: decB r
+
+@[simp] lemma decB_nil : decB [] = [] := rfl
+@[simp] lemma decB_cons_true (r : List Bool) : decB (true :: r) = false :: r := rfl
+lemma decB_cons_false (r : List Bool) : decB (false :: r) = true :: decB r := rfl
+
+lemma length_decB (l : List Bool) : (decB l).length = l.length := by
+  induction l with
+  | nil => rfl
+  | cons b r ih => cases b <;> simp [decB, ih]
+
+lemma addrBits_decB {l : List Bool} (h : 0 < addrBits l) :
+    addrBits (decB l) = addrBits l - 1 := by
+  induction l with
+  | nil => exact absurd h (by simp [addrBits])
+  | cons b r ih =>
+    cases b with
+    | true =>
+      simp only [decB_cons_true, addrBits, Bool.toNat_true, Bool.toNat_false]
+      omega
+    | false =>
+      have h2 : 0 < addrBits r := by simpa [addrBits, Bool.toNat_false] using h
+      rw [decB_cons_false, addrBits, ih h2, addrBits, Bool.toNat_true, Bool.toNat_false]
+      omega
+
+lemma any_id_addrBits (l : List Bool) : (l.any id) = true ↔ 0 < addrBits l := by
+  induction l with
+  | nil => simp [addrBits]
+  | cons b r ih =>
+    cases b with
+    | true => simp [addrBits, List.any_cons]
+    | false =>
+      rcases Nat.eq_zero_or_pos (addrBits r) with h | h
+      · simp [addrBits, h, List.any_cons, ih]
+      · simp [addrBits, h, List.any_cons, ih]
+
+/-- The part of the counter that `decA` leaves in place: the tail after the first `true`. -/
+def decAFst : List Bool → List Bool
+  | [] => []
+  | true :: r => r
+  | false :: r => decAFst r
+
+/-- The bits `decA` moves through the scratch stack: the borrowed prefix, with the first `true`
+turned into `false`. -/
+def decASnd : List Bool → List Bool
+  | [] => []
+  | true :: r => [false]
+  | false :: r => decASnd r ++ [true]
+
+@[simp] lemma decAFst_nil : decAFst [] = [] := rfl
+@[simp] lemma decAFst_cons_true (r : List Bool) : decAFst (true :: r) = r := rfl
+@[simp] lemma decAFst_cons_false (r : List Bool) : decAFst (false :: r) = decAFst r := rfl
+@[simp] lemma decASnd_nil : decASnd [] = [] := rfl
+@[simp] lemma decASnd_cons_true (r : List Bool) : decASnd (true :: r) = [false] := rfl
+@[simp] lemma decASnd_cons_false (r : List Bool) : decASnd (false :: r) = decASnd r ++ [true] := rfl
+
+lemma length_le_decASnd (l : List Bool) : (decASnd l).length ≤ l.length := by
+  induction l with
+  | nil => simp
+  | cons b l ih => cases b <;> simp [decASnd, ih]
+
+lemma decAPair_spec (cn : List Bool) : (decASnd cn).reverse ++ decAFst cn = decB cn := by
+  induction cn with
+  | nil => rfl
+  | cons b cn ih =>
+    cases b with
+    | true => rfl
+    | false =>
+      rw [decASnd_cons_false, decAFst_cons_false, decB_cons_false, List.reverse_append,
+        List.reverse_singleton, List.append_assoc, List.singleton_append, ← ih]
+
+/-- `Nat.bits` is the little-endian representation the walk's counter reads. -/
+lemma addrBits_bits (n : ℕ) : addrBits (Nat.bits n) = n := by
+  induction n using Nat.binaryRec' with
+  | zero => rfl
+  | bit b n hb ih =>
+    rcases Nat.eq_zero_or_pos n with rfl | hn
+    · have hbt : b = true := by simpa using hb rfl
+      subst hbt
+      rw [show Nat.bit true 0 = 1 from rfl, Nat.one_bits]
+      simp [addrBits]
+    · rw [Nat.bits_append_bit _ _ (by simpa using hb), addrBits, ih]
+      cases b <;> simp [Nat.bit, Nat.mul_add, Bool.toNat_true, Bool.toNat_false] <;> ring
+
+/-- `h n`, the length of the bit list of `n`: `Nat.log 2 n + 1`, or `0` at `n = 0`. -/
+lemma h_eq (n : ℕ) : h n = if n = 0 then 0 else Nat.log 2 n + 1 := by
+  show (Nat.bits n).length = _
+  induction n using Nat.binaryRec' with
+  | zero => rfl
+  | bit b n hb ih =>
+    rcases Nat.eq_zero_or_pos n with rfl | hn
+    · have hbt : b = true := by simpa using hb rfl
+      subst hbt
+      simp
+    · rw [Nat.bits_append_bit _ _ (by simpa using hb), List.length_cons, ih,
+          if_neg (by omega : n ≠ 0)]
+      have hb2 : Nat.bit b n ≠ 0 := by
+        cases b <;> simp [Nat.bit] <;> omega
+      rw [if_neg hb2, Nat.log_two_bit (by omega : n ≠ 0)]
+
+lemma h_zero : h 0 = 0 := by simpa using h_eq 0
+
+lemma h_of_pos {n : ℕ} (hn : n ≠ 0) : h n = Nat.log 2 n + 1 := by
+  rw [h_eq, if_neg hn]
+
+/-- The defining recurrence of `h`: one halving uses up one bit. -/
+lemma h_halve (n : ℕ) (hn : n ≠ 0) : h n = h (n / 2) + 1 := by
+  rcases Nat.eq_zero_or_pos (n / 2) with h2 | h2
+  · have h1 : n = 1 := by
+      have h3 : n < 2 * 2 := (Nat.div_lt_iff_lt_mul (by omega : 0 < 2)).mp (by omega)
+      omega
+    subst h1
+    rw [h_of_pos (by omega : (1 : ℕ) ≠ 0), h_zero]
+    simp
+  · have hn2 : 2 ≤ n := by omega
+    have hdb := Nat.log_div_base 2 n
+    rw [h_of_pos hn, h_of_pos (by omega : n / 2 ≠ 0)]
+    have hA : 0 < Nat.log 2 n := Nat.log_pos (by omega : 1 < 2) (by omega : 1 < n)
+    omega
+
+lemma h_le (n : ℕ) : h n ≤ n + 1 := by
+  rw [h_eq]
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · simp
+  · rw [if_neg (by omega : n ≠ 0)]
+    have hle := Nat.log_le_self 2 n
+    omega
+
+lemma h_pos {n : ℕ} (hn : n ≠ 0) : 0 < h n := by
+  rw [h_eq, if_neg hn]
+  omega
+
+/-- `h n - 1` is `Nat.log 2 n`, for every `n` — the only `Nat.log` fact the machine needs. -/
+lemma h_pred (n : ℕ) : h n - 1 = Nat.log 2 n := by
+  rw [h_eq]
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · simp
+  · rw [if_neg (by omega : n ≠ 0)]
+    omega
+
+end Bits
+
+namespace VM
+
+/-- The six stacks of the verifier: the input and the halving source, the staging stack, the
+table being read, the binary address counter, a scratch stack, and the output. -/
+inductive Stk
+  | main
+  | xs
+  | acc
+  | cnt
+  | tmp
+  | out
+  deriving DecidableEq
+
+instance : Fintype Stk :=
+  ⟨{.main, .xs, .acc, .cnt, .tmp, .out}, by rintro (_|_|_|_|_|_) <;> simp⟩
+
+/-- The control locations of the machine. -/
+inductive Lab
+  | p1 | p2 | p3
+  | c1 | cq2 | ce | cf
+  | ha | hb | ha2 | hc
+  | dz | ua | dp
+  | chk | set | decA | mov | walk | rd
+  | cx | ca | ct | cm
+  deriving DecidableEq
+
+instance : Fintype Lab :=
+  ⟨{.p1, .p2, .p3, .c1, .cq2, .ce, .cf, .ha, .hb, .ha2, .hc, .dz, .ua, .dp, .chk, .set, .decA,
+     .mov, .walk, .rd, .cx, .ca, .ct, .cm}, by
+    rintro (_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_|_) <;> simp⟩
+
+/-- The internal state: the bit last popped, the zero-test flag, and the return label of the loop
+the machine is inside. -/
+abbrev Val := Option Bool × Bool × Lab
+
+/-- The state every location is entered with when its loop does not use the label. -/
+@[reducible]
+def S : Val := (none, false, .cx)
+
+/-- Every stack has the alphabet `Bool`. -/
+abbrev Γ6 : Stk → Type := fun _ => Bool
+
+/-! ### The unary counters the address phases build. -/
+
+/-- `U n` is the unary counter `n`: `n` copies of `true`, the top of the stack first. -/
+def U : ℕ → List Bool := fun n => List.replicate n true
+
+@[simp] lemma U_zero : U 0 = [] := rfl
+@[simp] lemma U_succ (n : ℕ) : U (n + 1) = true :: U n := List.replicate_succ ..
+@[simp] lemma length_U (n : ℕ) : (U n).length = n := List.length_replicate ..
+
+@[simp] lemma U_tail (n : ℕ) : (U n).tail = U (n - 1) := List.tail_replicate ..
+
+lemma U_eq_iff {m n : ℕ} : U m = U n ↔ m = n := by
+  constructor
+  · intro hh
+    rw [← length_U m, ← length_U n]
+    exact congrArg List.length hh
+  · intro hh
+    rw [hh]
+
+lemma U_append_true (n : ℕ) (l : List Bool) : U n ++ (true :: l) = U (n + 1) ++ l := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [U_succ, ih]
+
+/-- `pushU t l` is `l` with one `true` pushed for each bit of `t`: the counter that `cq2` builds
+on `main` and on `out`. -/
+def pushU : List Bool → List Bool → List Bool
+  | [], l => l
+  | _ :: t, l => pushU t (true :: l)
+
+@[simp] lemma pushU_nil (l : List Bool) : pushU [] l = l := rfl
+@[simp]
+lemma pushU_cons (b : Bool) (t l : List Bool) : pushU (b :: t) l = pushU t (true :: l) := rfl
+
+lemma U_add (m n : ℕ) : U (m + n) = U m ++ U n := List.replicate_add ..
+
+lemma pushU_eq (t l : List Bool) : pushU t l = U t.length ++ l := by
+  induction t generalizing l with
+  | nil => rfl
+  | cons b t ih => rw [pushU_cons, ih, List.length_cons, U_append_true]
+
+lemma pushU_U (n : ℕ) (l : List Bool) : pushU (U n) l = U n ++ l := by
+  rw [pushU_eq, length_U]
+
+lemma pushU_pushU (t s l : List Bool) : pushU t (pushU s l) = pushU (s ++ t) l := by
+  have h1 : pushU t (pushU s l) = U t.length ++ (U s.length ++ l) := by rw [pushU_eq, pushU_eq]
+  have h2 : pushU (s ++ t) l = U (s.length + t.length) ++ l := by rw [pushU_eq, List.length_append]
+  rw [h1, h2, ← List.append_assoc, ← U_add, Nat.add_comm s.length]
+
+/-- The `hb`/`ha2` pair loop: pop two of the source, pushing one `true` onto the destination, and
+stop when fewer than two remain. -/
+def hbGo : List Bool → List Bool → List Bool
+  | [], p => p
+  | [_], p => true :: p
+  | _ :: _ :: m, p => true :: hbGo m p
+
+@[simp] lemma hbGo_nil (p : List Bool) : hbGo [] p = p := rfl
+@[simp] lemma hbGo_one (a : Bool) (p : List Bool) : hbGo [a] p = true :: p := rfl
+@[simp]
+lemma hbGo_two (a b : Bool) (m p : List Bool) : hbGo (a :: b :: m) p = true :: hbGo m p := rfl
+
+lemma hbGo_cons_true : ∀ (m p : List Bool), hbGo m (true :: p) = true :: hbGo m p
+  | [], p => rfl
+  | [_], p => rfl
+  | _ :: _ :: m, p => by rw [hbGo_two, hbGo_two, hbGo_cons_true m p]
+
+lemma hbGo_length : ∀ (m p : List Bool), (hbGo m p).length = p.length + (m.length + 1) / 2
+  | [], p => by simp
+  | [_], p => by simp
+  | _ :: _ :: r, p => by
+      rw [hbGo_two, List.length_cons, hbGo_length r p]
+      simp only [List.length_cons, Nat.add_assoc]
+      omega
+
+lemma hbGo_U : ∀ (n : ℕ), hbGo (U n) [] = U ((n + 1) / 2)
+  | 0 => rfl
+  | 1 => rfl
+  | n + 2 => by
+      have h : U (n + 2) = true :: true :: U n := by rw [U_succ, U_succ]
+      rw [h, hbGo_two, hbGo_U n, ← U_succ]
+      congr 1
+      omega
+
+
+/-- The program: one statement per control location.  Each statement ends with a `load` that
+resets the internal state, so every location is entered with state `(none, false, .cx)`;
+`chk`/`set` pass the zero-test flag along, and `decA`/`mov` pass the return label along. -/
+def prg : Lab → TM2.Stmt Γ6 Lab Val
+  | .p1 =>
+    .pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1 == some true)
+      (.pop .main (fun _ o => (o, false, .cx)) <| .push .xs (fun v => v.1.getD false) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .p1))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .p2))
+  | .p2 =>
+    .pop .xs (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.pop .xs (fun _ o => (o, false, .cx)) <| .push .acc (fun v => v.1.getD false) <|
+        .pop .xs (fun _ o => (o, false, .cx)) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .p2))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .p3))
+  | .p3 =>
+    .pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .p3))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .c1))
+  | .c1 =>
+    .pop .acc (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .tmp (fun v => v.1.getD false) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .c1))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .cq2))
+  | .cq2 =>
+    .pop .tmp (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .acc (fun v => v.1.getD false) <| .push .main (fun _ => true) <|
+        .push .out (fun _ => true) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .cq2))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ce))
+  | .ce =>
+    .pop .acc (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .tmp (fun v => v.1.getD false) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .ce))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .cf))
+  | .cf =>
+    .pop .tmp (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .acc (fun v => v.1.getD false) <| .push .cnt (fun v => v.1.getD false) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .cf))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ha))
+  | .ha =>
+    .pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .xs (fun _ => true) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .hb))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .dz))
+  | .hb =>
+    .pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .tmp (fun _ => true) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .ha2))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .hc))
+  | .ha2 =>
+    .pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .hb))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .hc))
+  | .hc =>
+    .pop .tmp (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.push .main (fun _ => true) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .hc))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ha))
+  | .dz =>
+    .pop .xs (fun _ o => (o, false, .cx)) <|
+      .load (fun _ => (none, false, .cx)) (.goto fun _ => .ua)
+  | .ua =>
+    .pop .xs (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.pop .out (fun _ o => (o, false, .cx)) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .ua))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .dp))
+  | .dp =>
+    .pop .out (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.pop .cnt (fun _ o => (o, false, .cx)) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .dp))
+      (.load (fun _ => (none, false, .walk)) (.goto fun _ => .chk))
+  | .chk =>
+    .pop .cnt (fun v o => (o, v.2.1, v.2.2)) <| .branch (fun v => v.1.isSome)
+      (.push .xs (fun v => v.1.getD false) <|
+        .load (fun v => (none, v.2.1 || v.1.getD false, v.2.2)) (.goto fun _ => .chk))
+      (.goto fun _ => .set)
+  | .set =>
+    .pop .xs (fun v o => (o, v.2.1, v.2.2)) <| .branch (fun v => v.1.isSome)
+      (.push .cnt (fun v => v.1.getD false) <|
+        .load (fun v => (none, v.2.1, v.2.2)) (.goto fun _ => .set))
+      (.branch (fun v => v.2.1)
+        (.load (fun v => (none, false, v.2.2)) (.goto fun _ => .decA))
+        (.load (fun v => (none, false, v.2.2)) (.goto fun _ => .rd)))
+  | .decA =>
+    .pop .cnt (fun v o => (o, false, v.2.2)) <| .branch (fun v => v.1.isSome)
+      (.branch (fun v => v.1.getD false)
+        (.push .tmp (fun _ => false) <|
+          .load (fun v => (none, false, v.2.2)) (.goto fun _ => .mov))
+        (.push .tmp (fun _ => true) <|
+          .load (fun v => (none, false, v.2.2)) (.goto fun _ => .decA)))
+      (.load (fun v => (none, false, v.2.2)) (.goto fun _ => .mov))
+  | .mov =>
+    .pop .tmp (fun v o => (o, false, v.2.2)) <| .branch (fun v => v.1.isSome)
+      (.push .cnt (fun v => v.1.getD false) <|
+        .load (fun v => (none, false, v.2.2)) (.goto fun _ => .mov))
+      (.load (fun v => (none, false, v.2.2)) (.goto fun v => v.2.2))
+  | .walk =>
+    .pop .acc (fun v o => (o, false, v.2.2)) <| .branch (fun v => v.1.isSome)
+      (.load (fun v => (none, false, v.2.2)) (.goto fun _ => .chk))
+      (.push .out (fun _ => false) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .cx))
+  | .rd =>
+    .pop .acc (fun _ o => (o, false, .cx)) <| .push .out (fun v => v.1.getD false) <|
+      .load (fun _ => (none, false, .cx)) (.goto fun _ => .cx)
+  | .cx =>
+    .pop .xs (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .cx))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ca))
+  | .ca =>
+    .pop .acc (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ca))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ct))
+  | .ct =>
+    .pop .cnt (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .ct))
+      (.load (fun _ => (none, false, .cx)) (.goto fun _ => .cm))
+  | .cm =>
+    .pop .tmp (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+      (.pop .main (fun _ o => (o, false, .cx)) <|
+        .load (fun _ => (none, false, .cx)) (.goto fun _ => .cm))
+      (.pop .main (fun _ o => (o, false, .cx)) <| .branch (fun v => v.1.isSome)
+        (.load (fun _ => (none, false, .cx)) (.goto fun _ => .cm))
+        (.load (fun _ => (none, false, .cx)) .halt))
+
+/-- The verifier machine. -/
+@[reducible]
+def M : FinTM2 where
+  K := Stk
+  k₀ := .main
+  k₁ := .out
+  Γ := Γ6
+  Λ := Lab
+  main := .p1
+  σ := Val
+  initialState := (none, false, .cx)
+  Γk₀Fin := inferInstanceAs (Fintype Bool)
+  m := prg
+
+/-- The six stacks of a configuration. -/
+def mk (i xs ac cn tp ou : List Bool) : ∀ k : Stk, List (Γ6 k)
+  | .main => i
+  | .xs => xs
+  | .acc => ac
+  | .cnt => cn
+  | .tmp => tp
+  | .out => ou
+
+/-- The configuration at label `l`, with internal state `v` and the six stacks. -/
+def cf (l : Lab) (v : Val) (i xs ac cn tp ou : List Bool) : M.Cfg :=
+  @TM2.Cfg.mk Stk Γ6 Lab Val (some l) v (mk i xs ac cn tp ou)
+
+/-- The halting configuration with the six stacks. -/
+def hcf (i xs ac cn tp ou : List Bool) : M.Cfg :=
+  @TM2.Cfg.mk Stk Γ6 Lab Val none (none, false, .cx) (mk i xs ac cn tp ou)
+
+@[simp] lemma upd_main (i' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .main i' = mk i' xs ac cn tp ou := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+@[simp] lemma upd_xs (xs' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .xs xs' = mk i xs' ac cn tp ou := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+@[simp] lemma upd_acc (ac' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .acc ac' = mk i xs ac' cn tp ou := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+@[simp] lemma upd_cnt (cn' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .cnt cn' = mk i xs ac cn' tp ou := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+@[simp] lemma upd_tmp (tp' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .tmp tp' = mk i xs ac cn tp' ou := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+@[simp] lemma upd_out (ou' i xs ac cn tp ou : List Bool) :
+    update (mk i xs ac cn tp ou) .out ou' = mk i xs ac cn tp ou' := by
+  funext k; rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+
+/-- `RIn a b m` says the machine reaches `b` from `a` in at most `m` steps. -/
+def RIn (a : M.Cfg) (b : Option M.Cfg) (m : ℕ) : Type :=
+  StateTransition.EvalsToInTime M.step a b m
+
+def RIn.refl (a : M.Cfg) : RIn a (some a) 0 := ⟨⟨0, rfl⟩, Nat.zero_le _⟩
+
+def RIn.tr {a b : M.Cfg} {c : Option M.Cfg} {m₁ m₂}
+    (h₁ : RIn a (some b) m₁) (h₂ : RIn b c m₂) : RIn a c (m₁ + m₂) := by
+  obtain ⟨⟨n₁, e₁⟩, l₁⟩ := h₁
+  obtain ⟨⟨n₂, e₂⟩, l₂⟩ := h₂
+  exact ⟨⟨n₂ + n₁, by rw [Function.iterate_add_apply, e₁, e₂]⟩,
+    by rw [add_comm m₁ m₂]; exact Nat.add_le_add l₂ l₁⟩
+
+def RIn.mono {a : M.Cfg} {b : Option M.Cfg} {m₁ m₂} (h : RIn a b m₁) (hm : m₁ ≤ m₂) :
+    RIn a b m₂ := by
+  obtain ⟨⟨n, hn'⟩, hn⟩ := h
+  exact ⟨⟨n, hn'⟩, by omega⟩
+
+/-- One step of the machine at location `l`. -/
+def st (l : Lab) (v : Val) (i xs ac cn tp ou : List Bool) {d : M.Cfg}
+    (h : M.step (cf l v i xs ac cn tp ou) = some d) :
+    RIn (cf l v i xs ac cn tp ou) (some d) 1 := ⟨⟨1, h⟩, Nat.le_refl _⟩
+
+/-- Compute one step of the machine. -/
+macro "stx" : tactic => `(tactic| (simp [M, FinTM2.step, TM2.step, prg, cf, mk, delimit, S]; try rfl))
+
+/-- Relax a step bound. -/
+macro "bnd" : tactic => `(tactic| (simp only [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm, Nat.zero_add, Nat.add_zero, Nat.one_add, Nat.add_one, Nat.mul_one, Nat.mul_add, Nat.add_mul, List.length_nil, List.length_cons, List.length_append, List.length_reverse, List.length_replicate, U]; omega))
+
+/-- Reduce an equality of configurations whose stacks are unary counters to arithmetic. -/
+macro "cfg" : tactic => `(tactic| (simp only [cf, mk, Option.some.injEq, TM2.Cfg.mk.injEq, pushU_eq, pushU_U, pushU_pushU, U_eq_iff, U_append_true, length_U, List.length_replicate, List.length_nil, List.length_cons, List.append_right_inj, List.length_append, List.length_reverse, List.reverse_cons, List.reverse_nil, List.reverse_append, List.reverse_reverse, List.append_assoc, List.append_nil, List.nil_append, List.tail_replicate, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm, Nat.succ_eq_add_one, Nat.add_zero, Nat.zero_add, U]; omega))
+
+/-- Reduce a run2 goal: unfold the local names, then configuration equality and arithmetic. -/
+macro "r2" : tactic => `(tactic| (try dsimp only [N, Mm, H, T]; cfg))
+
+lemma init_cf (i : List Bool) : initList M i = cf .p1 S i [] [] [] [] [] := by
+  unfold initList cf S
+  congr 1
+  funext k
+  rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+
+lemma halt_cf (ou : List Bool) : haltList M ou = hcf [] [] [] [] [] ou := by
+  unfold haltList hcf mk
+  congr 1
+  funext k
+  rcases k with (_ | _ | _ | _ | _ | _) <;> rfl
+
+/-! ### Phases `p1`, `p2`, `p3`: decode the table off `main` onto `acc`. -/
+
+def p1_run (s r xs ac cn tp ou : List Bool) :
+    RIn (cf .p1 S (delimit s ++ r) xs ac cn tp ou)
+      (some (cf .p2 S r (s.reverse ++ xs) ac cn tp ou)) (s.length + 1) := by
+  induction s generalizing xs with
+  | nil =>
+      exact st .p1 S (delimit [] ++ r) xs ac cn tp ou (by stx)
+  | cons b s ih =>
+      have h1 : RIn (cf .p1 S (true :: b :: (delimit s ++ r)) xs ac cn tp ou)
+          (some (cf .p1 S (delimit s ++ r) (b :: xs) ac cn tp ou)) 1 :=
+        st .p1 S (true :: b :: (delimit s ++ r)) xs ac cn tp ou (by stx)
+      have h2 : RIn (cf .p1 S (delimit s ++ r) (b :: xs) ac cn tp ou)
+          (some (cf .p2 S r ((b :: s).reverse ++ xs) ac cn tp ou)) (s.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: xs)
+      exact (h1.tr h2 : RIn _ _ (1 + (s.length + 1))).mono (by bnd)
+
+def p2_run : ∀ (i s ac cn tp ou : List Bool),
+    RIn (cf .p2 S i s ac cn tp ou)
+      (some (cf .p3 S i [] (p2Acc s ac) cn tp ou)) (s.length + 3)
+  | i, [], ac, cn, tp, ou =>
+      (st .p2 S i [] ac cn tp ou (by stx)).mono (by bnd)
+  | i, [x], ac, cn, tp, ou =>
+      ((st .p2 S i [x] ac cn tp ou (by stx)).tr (p2_run i [] (false :: ac) cn tp ou)).mono (by bnd)
+  | i, [a, b], ac, cn, tp, ou =>
+      ((st .p2 S i [a, b] ac cn tp ou (by stx)).tr (p2_run i [] (b :: ac) cn tp ou)).mono (by bnd)
+  | i, a :: b :: c :: s, ac, cn, tp, ou =>
+      ((st .p2 S i (a :: b :: c :: s) ac cn tp ou (by stx)).tr
+        (p2_run i s (b :: ac) cn tp ou) : RIn _ _ (1 + (s.length + 3))).mono (by bnd)
+
+def p3_run (r ac cn tp ou : List Bool) :
+    RIn (cf .p3 S r [] ac cn tp ou)
+      (some (cf .c1 S [] [] ac cn tp ou)) (r.length + 1) := by
+  induction r with
+  | nil =>
+      exact (st .p3 S [] [] ac cn tp ou (by stx)).mono (by bnd)
+  | cons b r ih =>
+      have h1 : RIn (cf .p3 S (b :: r) [] ac cn tp ou)
+          (some (cf .p3 S r [] ac cn tp ou)) 1 :=
+        st .p3 S (b :: r) [] ac cn tp ou (by stx)
+      exact (h1.tr ih).mono (by bnd)
+
+/-! ### Phases `c1`, `cq2`: make a unary copy of the table, on `main` and on `out`. -/
+
+def c1_run (i xs x cn tp ou : List Bool) :
+    RIn (cf .c1 S i xs x cn tp ou)
+      (some (cf .cq2 S i xs [] cn (x.reverse ++ tp) ou)) (x.length + 1) := by
+  induction x generalizing tp with
+  | nil =>
+      exact (st .c1 S i xs [] cn tp ou (by stx)).mono (by bnd)
+  | cons b x ih =>
+      have h1 : RIn (cf .c1 S i xs (b :: x) cn tp ou)
+          (some (cf .c1 S i xs x cn (b :: tp) ou)) 1 :=
+        st .c1 S i xs (b :: x) cn tp ou (by stx)
+      have h2 : RIn (cf .c1 S i xs x cn (b :: tp) ou)
+          (some (cf .cq2 S i xs [] cn ((b :: x).reverse ++ tp) ou)) (x.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: tp)
+      exact (h1.tr h2 : RIn _ _ (1 + (x.length + 1))).mono (by bnd)
+
+/-- `cq2` moves `tmp` back onto `acc`, pushing one `true` onto `main` and one onto `out` per bit:
+both stacks end up as the unary counter `n`. -/
+def cq2_run (i xs ac cn tp ou : List Bool) :
+    RIn (cf .cq2 S i xs ac cn tp ou)
+      (some (cf .ce S (pushU tp i) xs (tp.reverse ++ ac) cn [] (pushU tp ou)))
+      (tp.length + 1) := by
+  induction tp generalizing i ac ou with
+  | nil =>
+      exact (st .cq2 S i xs ac cn [] ou (by stx)).mono (by bnd)
+  | cons b tp ih =>
+      have h1 : RIn (cf .cq2 S i xs ac cn (b :: tp) ou)
+          (some (cf .cq2 S (true :: i) xs (b :: ac) cn tp (true :: ou))) 1 :=
+        st .cq2 S i xs ac cn (b :: tp) ou (by stx)
+      have h2 : RIn (cf .cq2 S (true :: i) xs (b :: ac) cn tp (true :: ou))
+          (some (cf .ce S (pushU (b :: tp) i) xs ((b :: tp).reverse ++ ac) cn []
+            (pushU (b :: tp) ou))) (tp.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc, pushU_cons] using
+          ih (true :: i) (b :: ac) (true :: ou)
+      exact (h1.tr h2 : RIn _ _ (1 + (tp.length + 1))).mono (by bnd)
+
+/-! ### Phases `ce`, `cf`: copy the table onto `cnt` as well. -/
+
+def ce_run (i xs x cn tp ou : List Bool) :
+    RIn (cf .ce S i xs x cn tp ou)
+      (some (cf .cf S i xs [] cn (x.reverse ++ tp) ou)) (x.length + 1) := by
+  induction x generalizing tp with
+  | nil =>
+      exact (st .ce S i xs [] cn tp ou (by stx)).mono (by bnd)
+  | cons b x ih =>
+      have h1 : RIn (cf .ce S i xs (b :: x) cn tp ou)
+          (some (cf .ce S i xs x cn (b :: tp) ou)) 1 :=
+        st .ce S i xs (b :: x) cn tp ou (by stx)
+      have h2 : RIn (cf .ce S i xs x cn (b :: tp) ou)
+          (some (cf .cf S i xs [] cn ((b :: x).reverse ++ tp) ou)) (x.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: tp)
+      exact (h1.tr h2 : RIn _ _ (1 + (x.length + 1))).mono (by bnd)
+
+/-- `cf` moves `tmp` back onto `acc` and copies it onto `cnt`. -/
+def cf_run (i xs ac cn tp ou : List Bool) :
+    RIn (cf .cf S i xs ac cn tp ou)
+      (some (cf .ha S i xs (tp.reverse ++ ac) (tp.reverse ++ cn) [] ou)) (tp.length + 1) := by
+  induction tp generalizing ac cn with
+  | nil =>
+      exact (st .cf S i xs ac cn [] ou (by stx)).mono (by bnd)
+  | cons b tp ih =>
+      have h1 : RIn (cf .cf S i xs ac cn (b :: tp) ou)
+          (some (cf .cf S i xs (b :: ac) (b :: cn) tp ou)) 1 :=
+        st .cf S i xs ac cn (b :: tp) ou (by stx)
+      have h2 : RIn (cf .cf S i xs (b :: ac) (b :: cn) tp ou)
+          (some (cf .ha S i xs ((b :: tp).reverse ++ ac) ((b :: tp).reverse ++ cn) [] ou))
+          (tp.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: ac) (b :: cn)
+      exact (h1.tr h2 : RIn _ _ (1 + (tp.length + 1))).mono (by bnd)
+
+/-! ### Phases `ha`, `hb`, `ha2`, `hc`: halve `main`, counting the rounds on `xs`. -/
+
+/-- The pair loop of a round: `hb` pops one and pushes one, `ha2` pops the mate, and `hb` ends
+the round when fewer than two remain. -/
+def hb_run : ∀ (m q ac cn p ou : List Bool),
+    RIn (cf .hb S m q ac cn p ou)
+        (some (cf .hc S [] q ac cn (hbGo m p) ou)) (m.length + 3)
+  | [], q, ac, cn, p, ou =>
+      (st .hb S [] q ac cn p ou (by stx)).mono (by bnd)
+  | [a], q, ac, cn, p, ou =>
+      ((st .hb S [a] q ac cn p ou (by stx)).tr
+        (st .ha2 S [] q ac cn (true :: p) ou (by stx)) : RIn _ _ 2).mono (by bnd)
+  | a :: b :: m, q, ac, cn, p, ou => by
+      have h1 : RIn (cf .hb S (a :: b :: m) q ac cn p ou)
+          (some (cf .ha2 S (b :: m) q ac cn (true :: p) ou)) 1 :=
+        st .hb S (a :: b :: m) q ac cn p ou (by stx)
+      have h2 : RIn (cf .ha2 S (b :: m) q ac cn (true :: p) ou)
+          (some (cf .hb S m q ac cn (true :: p) ou)) 1 :=
+        st .ha2 S (b :: m) q ac cn (true :: p) ou (by stx)
+      have h3 : RIn (cf .hb S m q ac cn (true :: p) ou)
+          (some (cf .hc S [] q ac cn (hbGo m (true :: p)) ou)) (m.length + 3) :=
+        hb_run m q ac cn (true :: p) ou
+      have hz : RIn (cf .hb S (a :: b :: m) q ac cn p ou)
+          (some (cf .hc S [] q ac cn (hbGo (a :: b :: m) p) ou)) (1 + 1 + (m.length + 3)) := by
+        convert (h1.tr h2).tr h3 using 1
+        · rw [hbGo_two, hbGo_cons_true]
+      exact hz.mono (by simp [List.length_cons]; omega)
+
+/-- `ha` starts a round: it counts the round on `xs`, then hands over to `hb`. -/
+def round_run : ∀ (m q ac cn ou : List Bool),
+    RIn (cf .ha S (true :: m) q ac cn [] ou)
+        (some (cf .hc S [] (true :: q) ac cn (hbGo m []) ou)) (m.length + 4)
+  | [], q, ac, cn, ou =>
+      ((st .ha S [true] q ac cn [] ou (by stx)).tr
+        (st .hb S [] (true :: q) ac cn [] ou (by stx)) : RIn _ _ 2).mono (by bnd)
+  | a :: m, q, ac, cn, ou => by
+      have h1 : RIn (cf .ha S (true :: a :: m) q ac cn [] ou)
+          (some (cf .hb S (a :: m) (true :: q) ac cn [] ou)) 1 :=
+        st .ha S (true :: a :: m) q ac cn [] ou (by stx)
+      exact ((h1.tr (hb_run (a :: m) (true :: q) ac cn [] ou))
+          : RIn _ _ (1 + ((a :: m).length + 3))).mono (by simp [List.length_cons]; omega)
+
+/-- The transfer: `hc` moves `tmp` back onto `main`, then the next round starts. -/
+def htr_run : ∀ (r m q ac cn ou : List Bool),
+    RIn (cf .hc S r q ac cn m ou)
+        (some (cf .ha S (pushU m r) q ac cn [] ou)) (m.length + 1)
+  | r, [], q, ac, cn, ou =>
+      (st .hc S r q ac cn [] ou (by stx)).mono (by bnd)
+  | r, a :: m, q, ac, cn, ou => by
+      have h1 : RIn (cf .hc S r q ac cn (a :: m) ou)
+          (some (cf .hc S (true :: r) q ac cn m ou)) 1 :=
+        st .hc S r q ac cn (a :: m) ou (by stx)
+      exact ((h1.tr (htr_run (true :: r) m q ac cn ou)) : RIn _ _ (1 + (m.length + 1))).mono
+        (by bnd)
+
+/-- The whole halving loop: `main = U n` is halved `h n` times, and `xs` gains `h n` copies of
+`true`. -/
+def halve_loop : ∀ (v : ℕ) (q ac cn ou : List Bool),
+    RIn (cf .ha S (U v) q ac cn [] ou)
+        (some (cf .dz S [] (pushU (U (h v)) q) ac cn [] ou)) (8 * v + 12)
+  | 0, q, ac, cn, ou =>
+      (st .ha S [] q ac cn [] ou (by stx)).mono (by simp [h_zero, pushU])
+  | n + 1, q, ac, cn, ou => by
+      have h1 : RIn (cf .ha S (U (n + 1)) q ac cn [] ou)
+          (some (cf .hc S [] (true :: q) ac cn (hbGo (U n) []) ou)) (n + 4) := by
+        convert round_run (U n) q ac cn ou using 1
+        · rw [U_succ]
+        · rw [length_U]
+      have h2 : RIn (cf .hc S [] (true :: q) ac cn (hbGo (U n) []) ou)
+          (some (cf .ha S (pushU (hbGo (U n) []) []) (true :: q) ac cn [] ou))
+          ((hbGo (U n) []).length + 1) :=
+        htr_run [] (hbGo (U n) []) (true :: q) ac cn ou
+      have h3 : RIn (cf .ha S (U ((n + 1) / 2)) (true :: q) ac cn [] ou)
+          (some (cf .dz S [] (pushU (U (h ((n + 1) / 2))) (true :: q)) ac cn [] ou))
+          (8 * ((n + 1) / 2) + 12) :=
+        halve_loop ((n + 1) / 2) (true :: q) ac cn ou
+      have h4 : RIn (cf .ha S (pushU (hbGo (U n) []) []) (true :: q) ac cn [] ou)
+          (some (cf .dz S [] (pushU (U (h ((n + 1) / 2))) (true :: q)) ac cn [] ou))
+          (8 * ((n + 1) / 2) + 12) := by
+        convert h3 using 1
+        · rw [pushU_eq, hbGo_U, length_U, List.append_nil]
+      have hz : RIn (cf .ha S (U (n + 1)) q ac cn [] ou)
+          (some (cf .dz S [] (pushU (U (h ((n + 1) / 2))) (true :: q)) ac cn [] ou))
+          ((n + 4) + ((hbGo (U n) []).length + 1) + (8 * ((n + 1) / 2) + 12)) :=
+        (h1.tr h2).tr h4
+      have hh : h (n + 1) = h ((n + 1) / 2) + 1 := h_halve (n + 1) (by omega)
+      have hl : (hbGo (U n) []).length = (n + 1) / 2 := by
+        rw [hbGo_length]
+        simp
+      have hz2 := hz.mono (by rw [hl])
+      have hc : pushU (U (h (n + 1))) q = pushU (U (h ((n + 1) / 2))) (true :: q) := by
+        rw [pushU_eq, pushU_eq, length_U, length_U, hh, U_add, show U 1 = [true] from rfl]
+        simp [List.append_assoc]
+      have hbd : (n + 4) + ((n + 1) / 2 + 1) + (8 * ((n + 1) / 2) + 12) ≤ 8 * (n + 1) + 12 := by
+        have h1' : (n + 1) / 2 * 2 ≤ n + 1 := Nat.div_mul_le_self (n + 1) 2
+        have h2' : n + 1 ≤ 2 * ((n + 1) / 2) + 1 := by omega
+        omega
+      have hz3 := hz2.mono hbd
+      convert hz3 using 1
+      · rw [← hc]
+
+termination_by v => v
+decreasing_by
+  simp_wf
+  omega
+
+/-! ### Phase `dz`: drop the top `true` of the round counter, leaving `U (h n - 1)`. -/
+
+def dz_run (i xs ac cn tp ou : List Bool) :
+    RIn (cf .dz S i xs ac cn tp ou)
+        (some (cf .ua S i xs.tail ac cn tp ou)) 1 :=
+  st .dz S i xs ac cn tp ou (by stx)
+
+/-! ### Phase `ua`: pop one `true` off the round counter and one off `out`. -/
+
+def unwind_run : ∀ (k j : ℕ) (i ac cn tp : List Bool),
+    RIn (cf .ua S i (U k) ac cn tp (U (j + k)))
+        (some (cf .dp S i [] ac cn tp (U j))) (k + 1)
+  | 0, j, i, ac, cn, tp =>
+      (st .ua S i [] ac cn tp (U j) (by stx)).mono (by bnd)
+  | k + 1, j, i, ac, cn, tp => by
+      have h1 : RIn (cf .ua S i (U (k + 1)) ac cn tp (U (j + k + 1)))
+          (some (cf .ua S i (U k) ac cn tp (U (j + k)))) 1 := by
+        convert st .ua S i (true :: U k) ac cn tp (true :: U (j + k)) (by stx) using 1
+        · rw [U_succ, U_succ]
+        · rfl
+      exact (h1.tr (unwind_run k j i ac cn tp) : RIn _ _ (1 + (k + 1))).mono (by bnd)
+
+/-! ### Phase `dp`: pop `out` (a unary counter) while popping the table off `cnt`. -/
+
+/-- The `dp` transform: drop one bit of `c` per bit of the unary counter `o`. -/
+def dropGo : List Bool → List Bool → List Bool
+  | [], c => c
+  | _ :: o, c => dropGo o c.tail
+
+lemma dropGo_eq (o c : List Bool) : dropGo o c = List.drop o.length c := by
+  induction o generalizing c with
+  | nil => rfl
+  | cons b o ih =>
+      rw [dropGo, ih, List.length_cons]
+      cases c with
+      | nil => simp [List.drop_nil]
+      | cons a t => rfl
+
+def dp_run : ∀ (i xs ac cn tp ou : List Bool),
+    RIn (cf .dp S i xs ac cn tp ou)
+        (some (cf .chk (none, false, .walk) i xs ac (dropGo ou cn) tp [])) (ou.length + 1) := by
+  intro i xs ac cn tp ou
+  induction ou generalizing cn with
+  | nil =>
+      exact (st .dp S i xs ac cn tp [] (by stx)).mono (by bnd)
+  | cons b ou ih =>
+      have h0 : RIn (cf .dp S i xs ac cn tp (b :: ou))
+          (some (cf .dp S i xs ac cn.tail tp ou)) 1 :=
+        st .dp S i xs ac cn tp (b :: ou) (by stx)
+      have h1 : RIn (cf .dp S i xs ac cn.tail tp ou)
+          (some (cf .chk (none, false, .walk) i xs ac (dropGo ou cn.tail) tp []))
+          (ou.length + 1) :=
+        ih cn.tail
+      exact (h0.tr h1 : RIn _ _ (1 + (ou.length + 1))).mono (by bnd)
+
+/-! ### Phases `chk`, `set`, `decA`, `mov`: the zero test and the binary decrement. -/
+
+def chk_run (d : Lab) (y cn xs tp ou : List Bool) (f : Bool) :
+    RIn (cf .chk (none, f, d) [] xs y cn tp ou)
+      (some (cf .set (none, f || cn.any id, d) [] (cn.reverse ++ xs) y [] tp ou)) (cn.length + 1) :=
+  by
+  induction cn generalizing xs f with
+  | nil =>
+      exact st .chk (none, f, d) [] xs y [] tp ou (by stx)
+  | cons b cn ih =>
+      have h1 : RIn (cf .chk (none, f, d) [] xs y (b :: cn) tp ou)
+          (some (cf .chk (none, f || b, d) [] (b :: xs) y cn tp ou)) 1 :=
+        st .chk (none, f, d) [] xs y (b :: cn) tp ou (by stx)
+      have h2 : RIn (cf .chk (none, f || b, d) [] (b :: xs) y cn tp ou)
+          (some (cf .set (none, f || (b :: cn).any id, d) [] ((b :: cn).reverse ++ xs) y [] tp ou))
+          (cn.length + 1) := by
+        simpa [List.any_cons, List.reverse_cons, List.append_assoc, Bool.or_assoc] using
+          ih (b :: xs) (f || b)
+      exact (h1.tr h2 : RIn _ _ (1 + (cn.length + 1))).mono (by bnd)
+
+def set_run (y cn xs tp ou : List Bool) (f : Bool) :
+    RIn (cf .set (none, f, .walk) [] xs y cn tp ou)
+      (some (cf (if f then .decA else .rd) (none, false, .walk) [] [] y (xs.reverse ++ cn) tp ou))
+      (xs.length + 1) := by
+  induction xs generalizing cn with
+  | nil =>
+      have h1 : RIn (cf .set (none, false, .walk) [] [] y cn tp ou)
+          (some (cf .rd (none, false, .walk) [] [] y ([] ++ cn) tp ou)) 1 :=
+        st .set (none, false, .walk) [] [] y cn tp ou (by stx)
+      have h2 : RIn (cf .set (none, true, .walk) [] [] y cn tp ou)
+          (some (cf .decA (none, false, .walk) [] [] y ([] ++ cn) tp ou)) 1 :=
+        st .set (none, true, .walk) [] [] y cn tp ou (by stx)
+      cases f
+      · exact h1.mono (by bnd)
+      · exact h2.mono (by bnd)
+  | cons b xs ih =>
+      have h1 : RIn (cf .set (none, f, .walk) [] (b :: xs) y cn tp ou)
+          (some (cf .set (none, f, .walk) [] xs y (b :: cn) tp ou)) 1 :=
+        st .set (none, f, .walk) [] (b :: xs) y cn tp ou (by stx)
+      have h2 : RIn (cf .set (none, f, .walk) [] xs y (b :: cn) tp ou)
+          (some (cf (if f then .decA else .rd) (none, false, .walk) [] [] y
+            ((b :: xs).reverse ++ cn) tp ou)) (xs.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: cn)
+      exact (h1.tr h2 : RIn _ _ (1 + (xs.length + 1))).mono (by bnd)
+
+def decA_run (d : Lab) (y cn tp ou : List Bool) :
+    RIn (cf .decA (none, false, d) [] [] y cn tp ou)
+      (some (cf .mov (none, false, d) [] [] y (decAFst cn) (decASnd cn ++ tp) ou)) (cn.length + 1) :=
+  by
+  induction cn generalizing tp with
+  | nil =>
+      exact (st .decA (none, false, d) [] [] y [] tp ou (by stx)).mono (by bnd)
+  | cons b cn ih =>
+      cases b with
+      | true =>
+          exact (st .decA (none, false, d) [] [] y (true :: cn) tp ou (by stx)).mono (by bnd)
+      | false =>
+          have h1 : RIn (cf .decA (none, false, d) [] [] y (false :: cn) tp ou)
+              (some (cf .decA (none, false, d) [] [] y cn (true :: tp) ou)) 1 :=
+            st .decA (none, false, d) [] [] y (false :: cn) tp ou (by stx)
+          have h2 : RIn (cf .decA (none, false, d) [] [] y cn (true :: tp) ou)
+              (some (cf .mov (none, false, d) [] [] y (decAFst cn)
+                (decASnd cn ++ [true] ++ tp) ou)) (cn.length + 1) :=
+            by simpa [List.append_assoc] using ih (true :: tp)
+          exact (h1.tr h2 : RIn _ _ (1 + (cn.length + 1))).mono (by bnd)
+
+def mov_run (d : Lab) (y cn tp ou : List Bool) :
+    RIn (cf .mov (none, false, d) [] [] y cn tp ou)
+      (some (cf d (none, false, d) [] [] y (tp.reverse ++ cn) [] ou)) (tp.length + 1) := by
+  induction tp generalizing cn with
+  | nil =>
+      exact (st .mov (none, false, d) [] [] y cn [] ou (by stx)).mono (by bnd)
+  | cons b tp ih =>
+      have h1 : RIn (cf .mov (none, false, d) [] [] y cn (b :: tp) ou)
+          (some (cf .mov (none, false, d) [] [] y (b :: cn) tp ou)) 1 :=
+        st .mov (none, false, d) [] [] y cn (b :: tp) ou (by stx)
+      have h2 : RIn (cf .mov (none, false, d) [] [] y (b :: cn) tp ou)
+          (some (cf d (none, false, d) [] [] y ((b :: tp).reverse ++ cn) [] ou)) (tp.length + 1) :=
+        by simpa [List.reverse_cons, List.append_assoc] using ih (b :: cn)
+      exact (h1.tr h2 : RIn _ _ (1 + (tp.length + 1))).mono (by bnd)
+
+/-! ### The counter loop. -/
+
+/-- The semantics of the loop: drop one bit of `ac` per unit of `cnt`, read what is left. -/
+def loop : List Bool → List Bool → Bool
+  | [], _ => false
+  | b :: ac, cnt => if cnt.any id then loop ac (decB cnt) else b
+
+@[simp]
+lemma loop_nil (cnt : List Bool) : loop [] cnt = false := rfl
+
+lemma loop_cons (b : Bool) (ac cnt : List Bool) :
+    loop (b :: ac) cnt = if cnt.any id then loop ac (decB cnt) else b := rfl
+
+@[simp]
+lemma getD_zero_cons (b : Bool) (ac : List Bool) : (b :: ac).getD 0 false = b := rfl
+
+@[simp]
+lemma getD_succ_cons (b : Bool) (ac : List Bool) (n : ℕ) :
+    (b :: ac).getD (n + 1) false = ac.getD n false := rfl
+
+/-- The loop reads the bit of `ac` at index `addrBits cnt`. -/
+lemma loop_eq : ∀ (ac cnt : List Bool), loop ac cnt = ac.getD (addrBits cnt) false
+  | [], _ => rfl
+  | b :: ac, cnt => by
+      by_cases h : (cnt.any id)
+      · have hpos : 0 < addrBits cnt := (any_id_addrBits cnt).mp h
+        rw [loop_cons, if_pos h, loop_eq ac (decB cnt), addrBits_decB hpos]
+        have h2 : addrBits cnt - 1 + 1 = addrBits cnt := Nat.sub_add_cancel hpos
+        rw [← h2]
+        cases (addrBits cnt - 1) with
+        | zero => rw [getD_succ_cons]
+        | succ k => rw [getD_succ_cons, Nat.add_sub_cancel]
+      · rw [loop_cons, if_neg h]
+        rw [any_id_addrBits] at h
+        have hz : addrBits cnt = 0 := by
+          rcases Nat.eq_zero_or_pos (addrBits cnt) with e | e
+          · exact e
+          · exact absurd e h
+        rw [hz, getD_zero_cons]
+
+/-- One iteration of the loop: the counter is nonzero, so pop a bit of the accumulator. -/
+def iter_run (b : Bool) (ac cnt ou : List Bool) (h : (cnt.any id) = true) :
+    RIn (cf .chk (none, false, .walk) [] [] (b :: ac) cnt [] ou)
+      (some (cf .chk (none, false, .walk) [] [] ac (decB cnt) [] ou)) (4 * cnt.length + 5) := by
+  have h1 : RIn (cf .chk (none, false, .walk) [] [] (b :: ac) cnt [] ou)
+      (some (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) (b :: ac) [] [] ou))
+      (cnt.length + 1) :=
+    chk_run .walk (b :: ac) cnt [] [] ou false
+  have h2 : RIn (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) (b :: ac) [] [] ou)
+      (some (cf .decA (none, false, .walk) [] [] (b :: ac) ((cnt.reverse ++ []).reverse ++ []) [] ou))
+      ((cnt.reverse ++ []).length + 1) := by
+    convert set_run (b :: ac) [] (cnt.reverse ++ []) [] ou (false || cnt.any id) using 1
+    · simp [h]
+  have h3 : RIn (cf .decA (none, false, .walk) [] [] (b :: ac) ((cnt.reverse ++ []).reverse ++ []) [] ou)
+      (some (cf .mov (none, false, .walk) [] [] (b :: ac)
+        (decAFst ((cnt.reverse ++ []).reverse ++ []))
+        (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou))
+      (((cnt.reverse ++ []).reverse ++ []).length + 1) :=
+    decA_run .walk (b :: ac) ((cnt.reverse ++ []).reverse ++ []) [] ou
+  have h4 : RIn (cf .mov (none, false, .walk) [] [] (b :: ac)
+        (decAFst ((cnt.reverse ++ []).reverse ++ []))
+        (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou)
+      (some (cf .walk (none, false, .walk) [] [] (b :: ac)
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou))
+      ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) :=
+    mov_run .walk (b :: ac) (decAFst ((cnt.reverse ++ []).reverse ++ []))
+      (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou
+  have h5 : RIn (cf .walk (none, false, .walk) [] [] (b :: ac)
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou)
+      (some (cf .chk (none, false, .walk) [] [] ac
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou)) 1 :=
+    st .walk (none, false, .walk) [] [] (b :: ac)
+      ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+        decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou (by stx)
+  have hz : RIn (cf .chk (none, false, .walk) [] [] (b :: ac) cnt [] ou)
+      (some (cf .chk (none, false, .walk) [] [] ac
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou)) (4 * cnt.length + 5) :=
+    ((((h1.tr h2).tr h3).tr h4).tr h5 : RIn _ _
+        ((cnt.length + 1) + ((cnt.reverse ++ []).length + 1) +
+          (((cnt.reverse ++ []).reverse ++ []).length + 1) +
+          ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) + 1)).mono
+      (show (cnt.length + 1) + ((cnt.reverse ++ []).length + 1) +
+          (((cnt.reverse ++ []).reverse ++ []).length + 1) +
+          ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) + 1 ≤ 4 * cnt.length + 5 by
+        simp [List.length_append]
+        nlinarith [length_le_decASnd cnt])
+  simpa [decAPair_spec] using hz
+
+/-- The loop with an empty accumulator and a nonzero counter: decrement, then pop the empty
+accumulator, which pushes `false`. -/
+def iter0_run (cnt ou : List Bool) (h : (cnt.any id) = true) :
+    RIn (cf .chk (none, false, .walk) [] [] [] cnt [] ou)
+      (some (cf .cx S [] [] [] (decB cnt) [] (false :: ou))) (4 * cnt.length + 5) := by
+  have h1 : RIn (cf .chk (none, false, .walk) [] [] [] cnt [] ou)
+      (some (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) [] [] [] ou))
+      (cnt.length + 1) :=
+    chk_run .walk [] cnt [] [] ou false
+  have h2 : RIn (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) [] [] [] ou)
+      (some (cf .decA (none, false, .walk) [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] ou))
+      ((cnt.reverse ++ []).length + 1) := by
+    convert set_run [] [] (cnt.reverse ++ []) [] ou (false || cnt.any id) using 1
+    · rw [Bool.false_or, if_pos h]
+  have h3 : RIn (cf .decA (none, false, .walk) [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] ou)
+      (some (cf .mov (none, false, .walk) [] [] []
+        (decAFst ((cnt.reverse ++ []).reverse ++ []))
+        (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou))
+      (((cnt.reverse ++ []).reverse ++ []).length + 1) :=
+    decA_run .walk [] ((cnt.reverse ++ []).reverse ++ []) [] ou
+  have h4 : RIn (cf .mov (none, false, .walk) [] [] []
+        (decAFst ((cnt.reverse ++ []).reverse ++ []))
+        (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou)
+      (some (cf .walk (none, false, .walk) [] [] []
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou))
+      ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) :=
+    mov_run .walk [] (decAFst ((cnt.reverse ++ []).reverse ++ []))
+      (decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []) ou
+  have h5 : RIn (cf .walk (none, false, .walk) [] [] []
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou)
+      (some (cf .cx S [] [] []
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] (false :: ou))) 1 :=
+    st .walk (none, false, .walk) [] [] []
+      ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+        decAFst ((cnt.reverse ++ []).reverse ++ [])) [] ou (by stx)
+  have hz : RIn (cf .chk (none, false, .walk) [] [] [] cnt [] ou)
+      (some (cf .cx S [] [] []
+        ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).reverse ++
+          decAFst ((cnt.reverse ++ []).reverse ++ [])) [] (false :: ou))) (4 * cnt.length + 5) :=
+    ((((h1.tr h2).tr h3).tr h4).tr h5 : RIn _ _
+        ((cnt.length + 1) + ((cnt.reverse ++ []).length + 1) +
+          (((cnt.reverse ++ []).reverse ++ []).length + 1) +
+          ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) + 1)).mono
+      (show (cnt.length + 1) + ((cnt.reverse ++ []).length + 1) +
+          (((cnt.reverse ++ []).reverse ++ []).length + 1) +
+          ((decASnd ((cnt.reverse ++ []).reverse ++ []) ++ []).length + 1) + 1 ≤ 4 * cnt.length + 5 by
+        simp [List.length_append]
+        nlinarith [length_le_decASnd cnt])
+  simpa [decAPair_spec] using hz
+
+/-- The result of the counter loop: the answer on `out`, the leftovers `y` and `c`. -/
+structure RunOut (ac cnt ou : List Bool) where
+  y : List Bool
+  c : List Bool
+  run : RIn (cf .chk (none, false, .walk) [] [] ac cnt [] ou)
+      (some (cf .cx S [] [] y c [] (loop ac cnt :: ou)))
+      ((ac.length + 1) * (6 * cnt.length + 8))
+  ly : y.length ≤ ac.length
+  lc : c.length ≤ cnt.length
+
+def main_run : ∀ (ac cnt ou : List Bool), RunOut ac cnt ou
+  | [], cnt, ou => by
+      by_cases h : (cnt.any id)
+      · refine ⟨[], decB cnt, ?_, by simp, ?_⟩
+        · rw [loop_nil]
+          exact (iter0_run cnt ou h).mono
+            (show 4 * cnt.length + 5 ≤ (([] : List Bool).length + 1) * (6 * cnt.length + 8) by
+              simp only [List.length_nil, Nat.zero_add, Nat.one_mul]
+              nlinarith)
+        · rw [length_decB]
+      · have h1 : RIn (cf .chk (none, false, .walk) [] [] [] cnt [] ou)
+            (some (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) [] [] [] ou))
+            (cnt.length + 1) :=
+          chk_run .walk [] cnt [] [] ou false
+        have h2 : RIn (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) [] [] [] ou)
+            (some (cf .rd (none, false, .walk) [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] ou))
+            ((cnt.reverse ++ []).length + 1) := by
+          convert set_run [] [] (cnt.reverse ++ []) [] ou (false || cnt.any id) using 1
+          · rw [Bool.false_or, if_neg h]
+        have h3 : RIn (cf .rd (none, false, .walk) [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] ou)
+            (some (cf .cx S [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] (false :: ou))) 1 :=
+          st .rd (none, false, .walk) [] [] [] ((cnt.reverse ++ []).reverse ++ []) [] ou (by stx)
+        refine ⟨[], ((cnt.reverse ++ []).reverse ++ []), ?_, by simp, ?_⟩
+        · rw [loop_nil]
+          exact ((h1.tr h2).tr h3 : RIn _ _
+              ((cnt.length + 1) + ((cnt.reverse ++ []).length + 1) + 1)).mono
+            (show (cnt.length + 1) + ((cnt.reverse ++ []).length + 1) + 1
+                ≤ (([] : List Bool).length + 1) * (6 * cnt.length + 8) by
+              simp only [List.length_append, List.length_reverse, List.length_nil, Nat.add_zero,
+                Nat.zero_add, Nat.one_mul]
+              nlinarith)
+        · simp [List.length_append]
+  | b :: ac, cnt, ou => by
+      by_cases h : (cnt.any id)
+      · obtain ⟨y, c, hi, hy, hc⟩ := main_run ac (decB cnt) ou
+        have hi' : RIn (cf .chk (none, false, .walk) [] [] ac (decB cnt) [] ou)
+            (some (cf .cx S [] [] y c [] (loop (b :: ac) cnt :: ou)))
+            ((ac.length + 1) * (6 * cnt.length + 8)) := by
+          rw [loop_cons, if_pos h]
+          simpa [length_decB] using hi
+        refine ⟨y, c, ?_, hy.trans (Nat.le_add_right _ _), hc.trans ?_⟩
+        · exact ((iter_run b ac cnt ou h).tr hi' : RIn _ _
+              ((4 * cnt.length + 5) + (ac.length + 1) * (6 * cnt.length + 8))).mono
+            (show (4 * cnt.length + 5) + (ac.length + 1) * (6 * cnt.length + 8)
+                ≤ ((b :: ac).length + 1) * (6 * cnt.length + 8) by
+              simp only [List.length_cons]
+              nlinarith)
+        · rw [length_decB]
+      · have h1 : RIn (cf .chk (none, false, .walk) [] [] (b :: ac) cnt [] ou)
+            (some (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) (b :: ac) [] [] ou))
+            (cnt.length + 1) :=
+          chk_run .walk (b :: ac) cnt [] [] ou false
+        have h2 : RIn (cf .set (none, false || cnt.any id, .walk) [] (cnt.reverse ++ []) (b :: ac) [] [] ou)
+            (some (cf .rd (none, false, .walk) [] [] (b :: ac) ((cnt.reverse ++ []).reverse ++ []) [] ou))
+            ((cnt.reverse ++ []).length + 1) := by
+          convert set_run (b :: ac) [] (cnt.reverse ++ []) [] ou (false || cnt.any id) using 1
+          · rw [Bool.false_or, if_neg h]
+        have h3 : RIn (cf .rd (none, false, .walk) [] [] (b :: ac)
+              ((cnt.reverse ++ []).reverse ++ []) [] ou)
+            (some (cf .cx S [] [] ac ((cnt.reverse ++ []).reverse ++ []) [] (b :: ou))) 1 :=
+          st .rd (none, false, .walk) [] [] (b :: ac) ((cnt.reverse ++ []).reverse ++ []) [] ou (by stx)
+        refine ⟨ac, ((cnt.reverse ++ []).reverse ++ []), ?_, Nat.le_add_right _ _, ?_⟩
+        · rw [loop_cons, if_neg h]
+          exact ((h1.tr h2).tr h3 : RIn _ _
+              ((cnt.length + 1) + ((cnt.reverse ++ []).length + 1) + 1)).mono
+            (show (cnt.length + 1) + ((cnt.reverse ++ []).length + 1) + 1
+                ≤ ((b :: ac).length + 1) * (6 * cnt.length + 8) by
+              simp only [List.length_cons, List.length_append, List.length_reverse,
+                List.length_nil, Nat.add_zero]
+              nlinarith)
+        · simp [List.length_append]
+
+/-! ### Cleanup phases: `cx`, `ca`, `ct`, `cm` empty the remaining stacks and halt. -/
+
+def cx_drain : ∀ (i xs ac cn tp ou : List Bool),
+    RIn (cf .cx S i xs ac cn tp ou)
+      (some (cf .ca S i [] ac cn tp ou)) (xs.length + 1)
+  | i, [], ac, cn, tp, ou =>
+      (st .cx S i [] ac cn tp ou (by stx)).mono (by bnd)
+  | i, b :: xs, ac, cn, tp, ou =>
+      ((st .cx S i (b :: xs) ac cn tp ou (by stx)).tr (cx_drain i xs ac cn tp ou)).mono (by bnd)
+
+def ca_drain : ∀ (i ac cn tp ou : List Bool),
+    RIn (cf .ca S i [] ac cn tp ou)
+      (some (cf .ct S i [] [] cn tp ou)) (ac.length + 1)
+  | i, [], cn, tp, ou =>
+      (st .ca S i [] [] cn tp ou (by stx)).mono (by bnd)
+  | i, b :: ac, cn, tp, ou =>
+      ((st .ca S i [] (b :: ac) cn tp ou (by stx)).tr (ca_drain i ac cn tp ou)).mono (by bnd)
+
+def ct_drain : ∀ (i cn tp ou : List Bool),
+    RIn (cf .ct S i [] [] cn tp ou)
+      (some (cf .cm S i [] [] [] tp ou)) (cn.length + 1)
+  | i, [], tp, ou =>
+      (st .ct S i [] [] [] tp ou (by stx)).mono (by bnd)
+  | i, b :: cn, tp, ou =>
+      ((st .ct S i [] [] (b :: cn) tp ou (by stx)).tr (ct_drain i cn tp ou)).mono (by bnd)
+
+def cm_done (ou : List Bool) :
+    RIn (cf .cm S [] [] [] [] [] ou) (some (hcf [] [] [] [] [] ou)) 1 :=
+  st .cm S [] [] [] [] [] ou (by stx)
+
+/-! ### The full run, the polynomial bound, and membership in NP. -/
+
+lemma p2Acc_rev3_nil (x : List Bool) : p2Acc ((encB x).reverse ++ []) [] = x := by
+  rw [← rev3_reverse, p2Acc_append3 _ _ _ _ (by rw [length_rev3]), p2Acc_rev3, p2Acc_nil]
+
+/-- The length of the encoding of a pair. -/
+lemma length_pair (x w : List Bool) :
+    (bitEncode (x, w)).length = 6 * x.length + 3 * w.length + 1 := by
+  show (delimit (encB x) ++ encB w).length = _
+  simp only [List.length_append, BitstringEncoding.length_delimit, length_encB]
+  ring
+
+/-- The machine runs from the encoded pair to the encoded answer, in cubic time. -/
+def run2 (x w : List Bool) :
+    RIn (initList M (bitEncode (x, w))) (some (haltList M (bitEncode (LaneR2 (x, w)))))
+      ((x.length + w.length + 12) * (x.length + w.length + 12) *
+        (x.length + w.length + 12)) := by
+  let N := x.length
+  let H := h N
+  let Mm := H - 1
+  let T := List.drop (N - Mm) x
+  have hbl : H ≤ N + 1 := h_le N
+  have hm : Mm ≤ N := by
+    show H - 1 ≤ N
+    omega
+  have hT : T.length ≤ N := by
+    show (List.drop (N - Mm) x).length ≤ x.length
+    rw [List.length_drop]
+    omega
+  have h1 : RIn (cf .p1 S (delimit (encB x) ++ encB w) [] [] [] [] [])
+      (some (cf .p2 S (encB w) ((encB x).reverse ++ []) [] [] [] [])) (3 * N + 1) :=
+    (p1_run (encB x) (encB w) [] [] [] [] []).mono
+      (show (encB x).length + 1 ≤ 3 * N + 1 by rw [length_encB])
+  have h2 : RIn (cf .p2 S (encB w) ((encB x).reverse ++ []) [] [] [] [])
+      (some (cf .p3 S (encB w) [] x [] [] [])) (3 * N + 3) := by
+    convert (p2_run (encB w) ((encB x).reverse ++ []) [] [] [] []).mono
+      (show ((encB x).reverse ++ []).length + 3 ≤ 3 * N + 3 by
+        simp only [List.length_append, List.length_reverse, List.length_nil, length_encB,
+          Nat.add_zero, Nat.zero_add]
+        omega) using 1
+    · rw [p2Acc_rev3_nil]
+  have h3 : RIn (cf .p3 S (encB w) [] x [] [] [])
+      (some (cf .c1 S [] [] x [] [] [])) (3 * w.length + 1) :=
+    (p3_run (encB w) x [] [] []).mono
+      (show (encB w).length + 1 ≤ 3 * w.length + 1 by rw [length_encB])
+  have h4 : RIn (cf .c1 S [] [] x [] [] [])
+      (some (cf .cq2 S [] [] [] [] (x.reverse ++ []) [])) (N + 1) :=
+    c1_run [] [] x [] [] []
+  have h5 : RIn (cf .cq2 S [] [] [] [] (x.reverse ++ []) [])
+      (some (cf .ce S (U N) [] x [] [] (U N))) (N + 1) := by
+    convert cq2_run [] [] [] [] (x.reverse ++ []) [] using 1
+    · dsimp only [N]
+      rw [pushU_eq, List.reverse_append]
+      simp
+    · dsimp only [N]
+      simp
+  have h6 : RIn (cf .ce S (U N) [] x [] [] (U N))
+      (some (cf .cf S (U N) [] [] [] (x.reverse ++ []) (U N))) (N + 1) :=
+    ce_run (U N) [] x [] [] (U N)
+  have h7 : RIn (cf .cf S (U N) [] [] [] (x.reverse ++ []) (U N))
+      (some (cf .ha S (U N) [] x x [] (U N))) (N + 1) := by
+    convert cf_run (U N) [] [] [] (x.reverse ++ []) (U N) using 1
+    · try dsimp
+      simp [List.reverse_append]
+    · simp only [N, List.length_append, List.length_reverse, List.length_nil, Nat.add_zero]
+  have h8 : RIn (cf .ha S (U N) [] x x [] (U N))
+      (some (cf .dz S [] (U H) x x [] (U N))) (8 * N + 12) := by
+    convert halve_loop N [] x x (U N) using 1
+    · simp only [pushU_eq, length_U, Nat.add_zero, H, List.append_nil]
+  have h9 : RIn (cf .dz S [] (U H) x x [] (U N))
+      (some (cf .ua S [] (U Mm) x x [] (U N))) 1 := by
+    convert dz_run [] (U H) x x [] (U N) using 1
+    · rw [U_tail]
+  have h10 : RIn (cf .ua S [] (U Mm) x x [] (U N))
+      (some (cf .dp S [] [] x x [] (U (N - Mm)))) (Mm + 1) := by
+    convert unwind_run Mm (N - Mm) [] x x [] using 1
+    all_goals (first | rw [Nat.sub_add_cancel hm] | rw [U_tail] | rfl)
+  have h11 : RIn (cf .dp S [] [] x x [] (U (N - Mm)))
+      (some (cf .chk (none, false, .walk) [] [] x T [] [])) (N - Mm + 1) := by
+    have e : dropGo (U (N - Mm)) x = T := by
+      rw [dropGo_eq, length_U]
+    convert dp_run [] [] x x [] (U (N - Mm)) using 1
+    · rw [e]
+    · rw [length_U]
+  let o := main_run x T []
+  have h12 : RIn (cf .chk (none, false, .walk) [] [] x T [] [])
+      (some (cf .cx S [] [] o.y o.c [] (loop x T :: [])))
+      ((N + T.length + 1) * (6 * (N + T.length) + 8)) :=
+    o.run.mono (by nlinarith [hT])
+  have h13 : RIn (cf .cx S [] [] o.y o.c [] (loop x T :: []))
+      (some (cf .ca S [] [] o.y o.c [] (loop x T :: []))) 1 :=
+    cx_drain [] [] o.y o.c [] (loop x T :: [])
+  have h14 : RIn (cf .ca S [] [] o.y o.c [] (loop x T :: []))
+      (some (cf .ct S [] [] [] o.c [] (loop x T :: []))) (o.y.length + 1) :=
+    ca_drain [] o.y o.c [] (loop x T :: [])
+  have h15 : RIn (cf .ct S [] [] [] o.c [] (loop x T :: []))
+      (some (cf .cm S [] [] [] [] [] (loop x T :: []))) (o.c.length + 1) :=
+    ct_drain [] o.c [] (loop x T :: [])
+  have h16 : RIn (cf .cm S [] [] [] [] [] (loop x T :: []))
+      (some (hcf [] [] [] [] [] (loop x T :: []))) 1 :=
+    cm_done (loop x T :: [])
+  have za := h1.tr h2
+  have zb := za.tr h3
+  have zc := zb.tr h4
+  have zd := zc.tr h5
+  have ze := zd.tr h6
+  have zf := ze.tr h7
+  have zg := zf.tr h8
+  have zh := zg.tr h9
+  have zi := zh.tr h10
+  have zj := zi.tr h11
+  have zk := zj.tr h12
+  have zl := zk.tr h13
+  have zm := zl.tr h14
+  have zn := zm.tr h15
+  have hz0 := zn.tr h16
+  have hz : RIn (cf .p1 S (delimit (encB x) ++ encB w) [] [] [] [] [])
+      (some (hcf [] [] [] [] [] (loop x T :: [])))
+      ((3 * N + 1) + (3 * N + 3) + (3 * w.length + 1) + (N + 1) + (N + 1) + (N + 1) + (N + 1) +
+        (8 * N + 12) + 1 + (Mm + 1) + (N - Mm + 1) + (N + T.length + 1) * (6 * (N + T.length) + 8) +
+        1 + (o.y.length + 1) + (o.c.length + 1) + 1) := by
+    exact hz0
+  have hz2 : RIn (cf .p1 S (delimit (encB x) ++ encB w) [] [] [] [] [])
+      (some (hcf [] [] [] [] [] (loop x T :: [])))
+      ((x.length + w.length + 12) * (x.length + w.length + 12) *
+        (x.length + w.length + 12)) := by
+    refine hz.mono ?_
+    dsimp only [N] at *
+    have hq : (x.length + T.length + 1) * (6 * (x.length + T.length) + 8) ≤
+        24 * x.length * x.length + 28 * x.length + 8 := by nlinarith [hT]
+    have hy : o.y.length + 1 ≤ 2 * x.length + 2 := by nlinarith [o.ly, hT]
+    have hc : o.c.length + 1 ≤ x.length + 1 := by nlinarith [o.lc, hT]
+    have hs : (Mm + 1) + (x.length - Mm + 1) ≤ x.length + 2 := by omega
+    have key : (x.length + w.length + 12) * (x.length + w.length + 12) ≥ 24 * x.length + 97 := by
+      nlinarith
+    nlinarith
+  rw [init_cf, halt_cf]
+  convert hz2
+  · simp [encB, BitstringEncoding.bitEncode, BitstringEncoding.toEncoding]
+  · dsimp only [T, Mm, H, N]
+    rw [h_pred]
+    simp only [LaneR2, Lane2, readW2_two, loop_eq]
+    simp [encB, BitstringEncoding.bitEncode, BitstringEncoding.instBool,
+      BitstringEncoding.toEncoding]
+
+/-- The time bound as a polynomial in the input length. -/
+noncomputable def vtime2 : Polynomial ℕ :=
+  (Polynomial.X + Polynomial.C 12) * (Polynomial.X + Polynomial.C 12) *
+    (Polynomial.X + Polynomial.C 12)
+
+noncomputable def outputs_pair2 (x w : List Bool) :
+    TM2OutputsInTime M (bitEncode (x, w)) (Option.some (bitEncode (LaneR2 (x, w))))
+      (vtime2.eval (bitEncode (x, w)).length) := by
+  have hb : x.length + w.length + 12 ≤ (bitEncode (x, w)).length + 12 := by
+    have := length_pair x w
+    nlinarith
+  have hb2 : (x.length + w.length + 12) * (x.length + w.length + 12) *
+      (x.length + w.length + 12) ≤ vtime2.eval (bitEncode (x, w)).length := by
+    simp only [vtime2, Polynomial.eval_add, Polynomial.eval_mul, Polynomial.eval_X,
+      Polynomial.eval_C]
+    exact Nat.mul_le_mul (Nat.mul_le_mul hb hb) hb
+  exact (run2 x w).mono hb2
+
+/-- The verifier machine computes `LaneR2` in polynomial time. -/
+noncomputable def M_poly2 : TM2ComputableInPolyTime
+    (BitstringEncoding.toEncoding (α := List Bool × List Bool)).encode
+    (BitstringEncoding.toEncoding (α := Bool)).encode LaneR2 :=
+  ⟨⟨M, Equiv.refl Bool, Equiv.refl Bool⟩, vtime2, fun a => by
+    cases a with
+    | mk x w => simpa [BitstringEncoding.bitEncode, List.map_id] using outputs_pair2 x w⟩
+
+/-- **The language `Lane2` is in NP.**  The verifier ignores its witness: the empty string is
+always an adequate certificate, since `Lane2 x` is decided in polynomial time by `M`. -/
+theorem laneNP2 : Lane2 ∈ NP :=
+  ⟨1, LaneR2, ⟨M_poly2⟩,
+    fun x => ⟨fun hx => ⟨[], by simpa [LaneR2] using hx⟩, fun ⟨w, _, h⟩ => h⟩⟩
+
+end VM
+
+/-- **`Lane2` is in NP** (top-level name). -/
+theorem laneNP2 : Lane2 ∈ NP := VM.laneNP2
+
+#print axioms OMA.NP.laneNP2
+end OMA.NP
 /-! ## Counting codes against tables, monotone form -/
 
 /-- The code count is monotone in the budget. -/
@@ -750,18 +2146,9 @@ theorem lane_concrete (m : ℕ) (hm : 16 ≤ m) :
 /-- `Lane ∈ NP`: the verifier reads the address and returns that table bit (empty
 witness, linear time). -/
 theorem laneNP : Lane ∈ NP := by
-  refine ⟨Polynomial.X,
-    fun p => readW p.1 (2 + addrBits (List.drop (p.1.length - Nat.log 2 p.1.length) p.1)),
-    ?_, ?_⟩
-  · exact ⟨by
-      -- the verifier is one list scan: read the address block, index the table
-      sorry⟩
-  · intro x
-    constructor
-    · intro h
-      exact ⟨[], by simp, h⟩
-    · rintro ⟨w, _, h⟩
-      exact h
+  -- the machine of `core5` decides exactly this spelling of `Lane`
+  have h : Lane = OMA.NP.Lane2 := by funext w; rfl
+  exact h ▸ OMA.NP.laneNP2
 
 /-- Unrolling a poly-time machine into gate lists: a TM2 running in polynomial time is
 simulated, per length `n`, by a code with budget `(n+1)^e` for some fixed `e`. -/
